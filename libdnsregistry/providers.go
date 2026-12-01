@@ -25,6 +25,7 @@ import (
 	libdnsdynu "github.com/libdns/dynu"
 	libdnsdynv6 "github.com/libdns/dynv6"
 	libdnseasydns "github.com/libdns/easydns"
+	libdnseurodns "github.com/EuroDNS/libdns-eurodns"
 	libdnsedgeone "github.com/libdns/edgeone"
 	libdnsgandi "github.com/libdns/gandi"
 	libdnsgcore "github.com/libdns/gcore"
@@ -195,6 +196,11 @@ var registry = RegistryStore{
 	"edgeone": &RegistryProvider{
 		Init: func(conf [][]byte) (Provider, error) {
 			return initProvider[libdnsedgeone.Provider](conf)
+		},
+	},
+	"eurodns": &RegistryProvider{
+		Init: func(conf [][]byte) (Provider, error) {
+			return initProvider[libdnseurodns.Provider](conf)
 		},
 	},
 	"gandi": &RegistryProvider{

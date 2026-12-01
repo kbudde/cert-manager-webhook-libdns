@@ -46,6 +46,8 @@ github.com/AzureAD/microsoft-authentication-library-for-go v1.4.2 h1:oygO0locgZJ
 github.com/AzureAD/microsoft-authentication-library-for-go v1.4.2/go.mod h1:wP83P5OoQ5p6ip3ScPr0BAq0BvuPAvacpEuSzyouqAI=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/BurntSushi/xgb v0.0.0-20160522181843-27f122750802/go.mod h1:IVnqGOEym/WlBOVXweHU+Q+/VP0lqqI8lqeDx9IjBqo=
+github.com/EuroDNS/libdns-eurodns v0.1.0 h1:gX0srNBGSiAm4770Fy6J6YmpMTIabfMv3Nspcjl0seo=
+github.com/EuroDNS/libdns-eurodns v0.1.0/go.mod h1:5qhMVHGpAd7ETJ9YBtQiKZ7gmOwi9qCL73syrF/JH4Y=
 github.com/G-Core/gcore-dns-sdk-go v0.3.0 h1:G/kgCG/TSAuoIRDQkPHBG3tp726QjWDMooVtmFm7PLo=
 github.com/G-Core/gcore-dns-sdk-go v0.3.0/go.mod h1:35t795gOfzfVanhzkFyUXEzaBuMXwETmJldPpP28MN4=
 github.com/NYTimes/gziphandler v1.1.1 h1:ZUDjpQae29j0ryrS0u/B8HZfJBtBQHjqw2rQ2cqUQ3I=

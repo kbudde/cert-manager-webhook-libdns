@@ -3,6 +3,7 @@ module github.com/cert-manager-webhook-libdns
 go 1.26
 
 require (
+	github.com/EuroDNS/libdns-eurodns v0.1.0
 	github.com/cert-manager/cert-manager v1.16.2
 	github.com/libdns/acmedns v0.5.0
 	github.com/libdns/acmeproxy v0.0.0-20250423082816-f8e0a6620ddd
