@@ -2,6 +2,10 @@
 set -euo pipefail
 
 ORG="${LIBDNS_ORG:-libdns}"
+# Extra providers outside the libdns org, as a space/comma-separated list of
+# module paths (github.com/<org>/<repo>...). Evaluated like libdns-org
+# providers; registry name = repo segment minus any leading "libdns-".
+EXTRA_PROVIDER_MODULES="${EXTRA_PROVIDER_MODULES:-github.com/EuroDNS/libdns-eurodns}"
 OUTPUT_DIR="${OUTPUT_DIR:-reports/libdns-provider-compat}"
 FAIL_ON_INCOMPATIBLE="${FAIL_ON_INCOMPATIBLE:-false}"
 DOCS_DIR="${DOCS_DIR:-docs}"
@@ -104,24 +108,27 @@ semver_le() {
   [[ "$(printf '%s\n%s\n' "${a}" "${b}" | sort -V | head -n1)" == "${a}" ]]
 }
 
-fetch_repos
-
-while IFS= read -r repo; do
-  [[ -z "${repo}" ]] && continue
-  [[ "${repo}" == "libdns" ]] && continue
+# Evaluate one provider repo (from the libdns org scan, or from
+# EXTRA_PROVIDER_MODULES) and append its row to the CSV.
+# Args: <org> <repo> <provider_name> <allow_external>
+# provider_name is the registry/CSV name; for extra modules it is the repo
+# segment with any leading "libdns-" stripped (libdns-eurodns -> eurodns), so
+# the generator emits the same key/alias as a hand-written registry entry.
+process_provider() {
+  local org="$1" repo="$2" provider_name="$3" allow_external="$4"
 
   tmp_json="$(mktemp)"
   tmp_err="$(mktemp)"
-  if ! gh api "/repos/${ORG}/${repo}/contents/go.mod" > "${tmp_json}" 2> "${tmp_err}"; then
+  if ! gh api "/repos/${org}/${repo}/contents/go.mod" > "${tmp_json}" 2> "${tmp_err}"; then
     if grep -Eq 'HTTP 404|Not Found|status code 404' "${tmp_err}"; then
-      echo "${repo},,,skipped,no go.mod in repo root" >> "${csv_file}"
+      echo "${provider_name},,,skipped,no go.mod in repo root" >> "${csv_file}"
     else
       reason="$(tr '\n' ' ' < "${tmp_err}" | sed -E 's/[[:space:]]+/ /g' | sed 's/,/;/g')"
       reason="${reason:0:180}"
-      echo "${repo},,,unknown,${reason}" >> "${csv_file}"
+      echo "${provider_name},,,unknown,${reason}" >> "${csv_file}"
     fi
     rm -f "${tmp_json}" "${tmp_err}"
-    continue
+    return
   fi
   rm -f "${tmp_err}"
 
@@ -130,10 +137,16 @@ while IFS= read -r repo; do
   rm -f "${tmp_json}"
 
   module_path="$(awk '$1 == "module" { print $2; exit }' "${gomod_file}")"
-  if [[ "${module_path}" != github.com/libdns/* ]]; then
-    echo "${repo},${module_path},,skipped,module path not under github.com/libdns/" >> "${csv_file}"
+  if [[ "${allow_external}" == "1" ]]; then
+    if [[ "${module_path}" != github.com/${org}/${repo}* ]]; then
+      echo "${provider_name},${module_path},,skipped,module path does not match listed extra module github.com/${org}/${repo}" >> "${csv_file}"
+      rm -f "${gomod_file}"
+      return
+    fi
+  elif [[ "${module_path}" != github.com/libdns/* ]]; then
+    echo "${provider_name},${module_path},,skipped,module path not under github.com/libdns/" >> "${csv_file}"
     rm -f "${gomod_file}"
-    continue
+    return
   fi
 
   replace_line="$(extract_replace_line "${gomod_file}")"
@@ -141,34 +154,59 @@ while IFS= read -r repo; do
   rm -f "${gomod_file}"
 
   if [[ -n "${replace_line}" ]]; then
-    echo "${repo},${module_path},${required_version},needs-manual-check,uses replace for github.com/libdns/libdns" >> "${csv_file}"
-    continue
+    echo "${provider_name},${module_path},${required_version},needs-manual-check,uses replace for github.com/libdns/libdns" >> "${csv_file}"
+    return
   fi
 
   if [[ -z "${required_version}" ]]; then
-    echo "${repo},${module_path},,needs-manual-check,no direct require on github.com/libdns/libdns" >> "${csv_file}"
-    continue
+    echo "${provider_name},${module_path},,needs-manual-check,no direct require on github.com/libdns/libdns" >> "${csv_file}"
+    return
   fi
 
   required_core="$(normalize_semver "${required_version}")"
   required_major="${required_core%%.*}"
 
   if [[ -z "${required_major}" || "${required_major}" == "${required_core}" ]]; then
-    echo "${repo},${module_path},${required_version},needs-manual-check,could not parse required semver" >> "${csv_file}"
-    continue
+    echo "${provider_name},${module_path},${required_version},needs-manual-check,could not parse required semver" >> "${csv_file}"
+    return
   fi
 
   if [[ "${required_major}" != "${target_major}" ]]; then
-    echo "${repo},${module_path},${required_version},incompatible,different major than target ${TARGET_VERSION}" >> "${csv_file}"
-    continue
+    echo "${provider_name},${module_path},${required_version},incompatible,different major than target ${TARGET_VERSION}" >> "${csv_file}"
+    return
   fi
 
   if semver_le "${required_core}" "${target_core}"; then
-    echo "${repo},${module_path},${required_version},compatible,requires <= target ${TARGET_VERSION}" >> "${csv_file}"
+    echo "${provider_name},${module_path},${required_version},compatible,requires <= target ${TARGET_VERSION}" >> "${csv_file}"
   else
-    echo "${repo},${module_path},${required_version},incompatible,requires newer than target ${TARGET_VERSION}" >> "${csv_file}"
+    echo "${provider_name},${module_path},${required_version},incompatible,requires newer than target ${TARGET_VERSION}" >> "${csv_file}"
   fi
+}
+
+fetch_repos
+
+while IFS= read -r repo; do
+  [[ -z "${repo}" ]] && continue
+  [[ "${repo}" == "libdns" ]] && continue
+  process_provider "${ORG}" "${repo}" "${repo}" 0
 done < "${repos_file}"
+
+# Extra providers outside the libdns org (EXTRA_PROVIDER_MODULES, see top of
+# file). Entries are module paths: github.com/<org>/<repo>[/<suffix>...]
+for module in ${EXTRA_PROVIDER_MODULES//,/ }; do
+  IFS=/ read -r host org repo _ <<< "${module}"
+  if [[ "${host}" != "github.com" || -z "${org}" || -z "${repo}" ]]; then
+    echo "warning: ignoring malformed EXTRA_PROVIDER_MODULES entry: ${module}" >&2
+    continue
+  fi
+  provider_name="${repo#libdns-}"
+  # Skip extras already covered by the org scan (avoid duplicate CSV rows,
+  # which would become duplicate registry keys).
+  if grep -q "^${provider_name}," "${csv_file}"; then
+    continue
+  fi
+  process_provider "${org}" "${repo}" "${provider_name}" 1
+done
 
 jq -R -s '
   split("\n")
@@ -196,6 +234,7 @@ unknown="$(awk -F',' 'NR > 1 && $4 == "unknown" { c++ } END { print c + 0 }' "${
   echo
   echo "- Target libdns version in this repo: \`${TARGET_VERSION}\`"
   echo "- Organization scanned: \`${ORG}\`"
+  echo "- Extra provider modules: \`${EXTRA_PROVIDER_MODULES}\`"
   echo "- Total repositories evaluated: \`${total}\`"
   echo "- Compatible: \`${compatible}\`"
   echo "- Incompatible: \`${incompatible}\`"

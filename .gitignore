@@ -13,3 +13,4 @@ reports/
 *.prof
 .coverprofile
 coverage.out
+.serena/*

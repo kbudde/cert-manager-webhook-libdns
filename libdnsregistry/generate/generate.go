@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"go/format"
 	"os"
 	"regexp"
+	"slices"
 	"text/template"
 )
 
@@ -75,6 +78,12 @@ func main() {
 		}
 	}
 
+	// Deterministic output regardless of JSON order (extra providers from
+	// outside the libdns org are appended at the end of providers.json).
+	slices.SortFunc(filteredProviders, func(a, b providerTemplate) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+
 	switch args[0] {
 	case "code":
 		generateCode(args[2], filteredProviders)
@@ -95,8 +104,16 @@ func generateCode(path string, providers []providerTemplate) {
 		panic(err)
 	}
 
+	// gofmt the output so imports are sorted by module path even for
+	// providers outside the libdns org (e.g. github.com/EuroDNS/... sorts
+	// before github.com/libdns/...), independent of JSON ordering.
+	formatted, err := format.Source(content.Bytes())
+	if err != nil {
+		panic(err)
+	}
+
 	//nolint:gosec,mnd
-	if err := os.WriteFile(path, content.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(path, formatted, 0o644); err != nil {
 		panic(err)
 	}
 }

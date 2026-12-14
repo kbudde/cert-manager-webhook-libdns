@@ -1,6 +1,6 @@
 module github.com/cert-manager-webhook-libdns
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/EuroDNS/libdns-eurodns v0.1.0

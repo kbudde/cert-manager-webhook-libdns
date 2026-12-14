@@ -27,6 +27,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIBDNS_ORG: libdns
+          EXTRA_PROVIDER_MODULES: "github.com/EuroDNS/libdns-eurodns"
           OUTPUT_DIR: reports/libdns-provider-compat
           FAIL_ON_INCOMPATIBLE: "false"
         run: |

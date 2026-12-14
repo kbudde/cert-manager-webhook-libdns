@@ -2,6 +2,7 @@
 package libdnsregistry
 
 import (
+	libdnseurodns "github.com/EuroDNS/libdns-eurodns"
 	libdnsacmedns "github.com/libdns/acmedns"
 	libdnsacmeproxy "github.com/libdns/acmeproxy"
 	libdnsalidns "github.com/libdns/alidns"
@@ -25,7 +26,6 @@ import (
 	libdnsdynu "github.com/libdns/dynu"
 	libdnsdynv6 "github.com/libdns/dynv6"
 	libdnseasydns "github.com/libdns/easydns"
-	libdnseurodns "github.com/EuroDNS/libdns-eurodns"
 	libdnsedgeone "github.com/libdns/edgeone"
 	libdnsgandi "github.com/libdns/gandi"
 	libdnsgcore "github.com/libdns/gcore"
