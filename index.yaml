@@ -2,8 +2,32 @@ apiVersion: v1
 entries:
   libdns-webhook:
   - apiVersion: v2
+    appVersion: 1.1.5
+    created: "2026-12-14T18:37:17.143477727Z"
+    description: A cert-manager webhook for DNS-01 challenges using libdns providers
+    digest: 1c25fd1e943f81efd68b087f0d94c3abcc271466a9f211e91e4c8be1d1d710b9
+    home: https://github.com/git001/cert-manager-webhook-libdns
+    keywords:
+    - cert-manager
+    - webhook
+    - dns01
+    - libdns
+    - acme
+    - letsencrypt
+    maintainers:
+    - email: al-git001@none.at
+      name: git001
+    name: libdns-webhook
+    sources:
+    - https://github.com/git001/cert-manager-webhook-libdns
+    - https://github.com/libdns/libdns
+    type: application
+    urls:
+    - https://git001.github.io/cert-manager-webhook-libdns/libdns-webhook-1.1.5.tgz
+    version: 1.1.5
+  - apiVersion: v2
     appVersion: 1.1.4
-    created: "2026-12-14T18:01:22.189390945Z"
+    created: "2026-12-14T18:37:17.14319778Z"
     description: A cert-manager webhook for DNS-01 challenges using libdns providers
     digest: 7e50ee155517bacf5e7457391673d0f6fb10cf4a28ea98a5d6cf545ba3d94543
     home: https://github.com/git001/cert-manager-webhook-libdns
@@ -25,4 +49,4 @@ entries:
     urls:
     - https://git001.github.io/cert-manager-webhook-libdns/libdns-webhook-1.1.4.tgz
     version: 1.1.4
-generated: "2026-12-14T18:01:22.188341542Z"
+generated: "2026-12-14T18:37:17.142768298Z"
