@@ -173,11 +173,11 @@ func TestPresentMergesTXTValues(t *testing.T) {
 		t.Fatalf("Present failed: %v", err)
 	}
 
-	if mp.appendCalls != 0 {
-		t.Fatalf("AppendRecords should not be called, got %d calls", mp.appendCalls)
+	if mp.appendCalls != 1 {
+		t.Fatalf("AppendRecords should be called once, got %d calls", mp.appendCalls)
 	}
-	if mp.setCalls != 1 {
-		t.Fatalf("SetRecords should be called once, got %d calls", mp.setCalls)
+	if mp.setCalls != 0 {
+		t.Fatalf("SetRecords should not be called (providers such as eurodns treat it as a whole-zone replace), got %d calls", mp.setCalls)
 	}
 
 	values := txtValuesForName(mp.records, "_acme-challenge")
@@ -239,8 +239,11 @@ func TestCleanUpRemovesOnlyMatchingTXTValue(t *testing.T) {
 	if len(values) != 1 || values[0] != "keep" {
 		t.Fatalf("expected remaining TXT value [keep], got %v", values)
 	}
-	if mp.setCalls != 1 {
-		t.Fatalf("SetRecords should be called once, got %d calls", mp.setCalls)
+	if mp.deleteCalls != 1 {
+		t.Fatalf("DeleteRecords should be called once, got %d calls", mp.deleteCalls)
+	}
+	if mp.setCalls != 0 {
+		t.Fatalf("SetRecords should not be called (providers such as eurodns treat it as a whole-zone replace), got %d calls", mp.setCalls)
 	}
 }
 
@@ -269,6 +272,108 @@ func TestCleanUpFallsBackToDeleteWhenGetFails(t *testing.T) {
 
 	if mp.deleteCalls != 1 {
 		t.Fatalf("DeleteRecords should be called once, got %d calls", mp.deleteCalls)
+	}
+}
+
+// wholeZoneSetProvider mimics providers such as eurodns whose SetRecords
+// PUTs the supplied records as the complete zone ("replace the entire zone"),
+// violating the libdns RRset-scoped SetRecords contract. The webhook must
+// never call SetRecords with a single _acme-challenge TXT RRset on such a
+// provider: every other record in the zone would be lost (or the API rejects
+// the incomplete zone and the challenge TXT record is never created).
+type wholeZoneSetProvider struct {
+	*mockProvider
+}
+
+func (p *wholeZoneSetProvider) SetRecords(_ context.Context, _ string, recs []libdns.Record) ([]libdns.Record, error) {
+	p.setCalls++
+	p.records = recs
+	return recs, nil
+}
+
+func recordDataFor(records []libdns.Record, typ, name string) []string {
+	var out []string
+	for _, rec := range records {
+		rr := rec.RR()
+		if rr.Type == typ && rr.Name == name {
+			out = append(out, rr.Data)
+		}
+	}
+	return out
+}
+
+func TestPresentPreservesOtherRecordsWithWholeZoneSetProvider(t *testing.T) {
+	mp := &mockProvider{
+		records: []libdns.Record{
+			libdns.RR{Type: "A", Name: "@", Data: "192.0.2.1", TTL: 3600 * time.Second},
+			libdns.RR{Type: "MX", Name: "@", Data: "10 mail.example.com.", TTL: 3600 * time.Second},
+			libdns.TXT{Name: "_acme-challenge", Text: "existing", TTL: 120 * time.Second},
+		},
+	}
+	providerName := testProviderName(t, "whole-zone-set-present")
+	registerMockProvider(t, providerName, &wholeZoneSetProvider{mockProvider: mp})
+
+	solver := newTestSolver("cert-manager", "dns-creds")
+	ch := &v1alpha1.ChallengeRequest{
+		ResolvedFQDN:      "_acme-challenge.example.com.",
+		ResolvedZone:      "example.com.",
+		Key:               "new-value",
+		ResourceNamespace: "cert-manager",
+		Config:            challengeConfigJSON(t, providerName, "dns-creds", "", 120),
+	}
+
+	if err := solver.Present(ch); err != nil {
+		t.Fatalf("Present failed: %v", err)
+	}
+
+	if mp.setCalls != 0 {
+		t.Fatalf("SetRecords should not be called on a whole-zone-replace provider, got %d calls", mp.setCalls)
+	}
+	if got := recordDataFor(mp.records, "A", "@"); len(got) != 1 || got[0] != "192.0.2.1" {
+		t.Fatalf("expected A record to survive Present, got %v (records: %v)", got, mp.records)
+	}
+	if got := recordDataFor(mp.records, "MX", "@"); len(got) != 1 {
+		t.Fatalf("expected MX record to survive Present, got %v (records: %v)", got, mp.records)
+	}
+	values := txtValuesForName(mp.records, "_acme-challenge")
+	if !slices.Contains(values, "existing") || !slices.Contains(values, "new-value") {
+		t.Fatalf("expected merged TXT values [existing,new-value], got %v", values)
+	}
+}
+
+func TestCleanUpPreservesOtherRecordsWithWholeZoneSetProvider(t *testing.T) {
+	mp := &mockProvider{
+		records: []libdns.Record{
+			libdns.RR{Type: "A", Name: "@", Data: "192.0.2.1", TTL: 3600 * time.Second},
+			libdns.TXT{Name: "_acme-challenge", Text: "keep", TTL: 120 * time.Second},
+			libdns.TXT{Name: "_acme-challenge", Text: "remove", TTL: 120 * time.Second},
+		},
+	}
+	providerName := testProviderName(t, "whole-zone-set-cleanup")
+	registerMockProvider(t, providerName, &wholeZoneSetProvider{mockProvider: mp})
+
+	solver := newTestSolver("cert-manager", "dns-creds")
+	ch := &v1alpha1.ChallengeRequest{
+		ResolvedFQDN:      "_acme-challenge.example.com.",
+		ResolvedZone:      "example.com.",
+		Key:               "remove",
+		ResourceNamespace: "cert-manager",
+		Config:            challengeConfigJSON(t, providerName, "dns-creds", "", 120),
+	}
+
+	if err := solver.CleanUp(ch); err != nil {
+		t.Fatalf("CleanUp failed: %v", err)
+	}
+
+	if mp.setCalls != 0 {
+		t.Fatalf("SetRecords should not be called on a whole-zone-replace provider, got %d calls", mp.setCalls)
+	}
+	if got := recordDataFor(mp.records, "A", "@"); len(got) != 1 || got[0] != "192.0.2.1" {
+		t.Fatalf("expected A record to survive CleanUp, got %v (records: %v)", got, mp.records)
+	}
+	values := txtValuesForName(mp.records, "_acme-challenge")
+	if len(values) != 1 || values[0] != "keep" {
+		t.Fatalf("expected remaining TXT value [keep], got %v", values)
 	}
 }
 
@@ -317,10 +422,10 @@ func (p *blockingProvider) GetRecords(ctx context.Context, zone string) ([]libdn
 // wildcard+apex certificate scenario: cert-manager creates one Challenge per
 // SAN entry, both resolving to the same DNS-01 record name, and calls
 // Present() for them concurrently. Present() does a non-atomic
-// get-existing-values -> merge -> set-all-values cycle; without serializing
-// that cycle, the second call's SetRecords can clobber the first call's
-// still-pending value. This test fails if Present() is not holding a lock
-// across the whole read-modify-write cycle.
+// get-existing-values -> dedupe -> append-new-value cycle; without
+// serializing that cycle, the second call can race the first call's dedupe
+// check. This test fails if Present() is not holding a lock across the
+// whole read-modify-write cycle.
 func TestPresentSerializesConcurrentChallengesForSameRecord(t *testing.T) {
 	mp := &mockProvider{}
 	sp := &syncPoint{entered: make(chan struct{}), release: make(chan struct{})}

@@ -458,7 +458,7 @@ dnsNames:
   - "*.example.com"  # Needs TXT record with key2 (same DNS name!)
 ```
 
-The webhook uses `GetRecords` + `SetRecords` to merge multiple TXT values at the same DNS name.
+The webhook uses `GetRecords` (dedupe check) + `AppendRecords` to add multiple TXT values at the same DNS name. It deliberately avoids `SetRecords`: some providers (e.g. EuroDNS) implement it as a whole-zone replace rather than the RRset-scoped replace defined by libdns, so handing it a single `_acme-challenge` TXT RRset would either be rejected or wipe the rest of the zone.
 
 ## Troubleshooting
 
@@ -670,8 +670,8 @@ type DNSProvider interface {
 ```
 
 The webhook uses:
-- `GetRecords` + `SetRecords` for **Present()** (to merge multiple TXT values)
-- `GetRecords` + `SetRecords` or `DeleteRecords` for **CleanUp()**
+- `GetRecords` + `AppendRecords` for **Present()** (to add a TXT value without disturbing existing values; `SetRecords` is intentionally not used, see [Wildcard + Base Domain Certificates](#wildcard--base-domain-certificates))
+- `GetRecords` + `DeleteRecords` for **CleanUp()** (removes only the specific TXT value)
 
 ### Running Tests
 

@@ -51,11 +51,11 @@ func main() {
 type libdnsSolver struct {
 	client kubernetes.Interface
 
-	// Present/CleanUp do a non-atomic get-modify-set against the DNS provider API.
+	// Present/CleanUp do a non-atomic get-then-append/delete against the DNS provider API.
 	// Wildcard + apex certs (e.g. *.example.com + example.com) produce two Challenges
 	// that share the same TXT record name (_acme-challenge.example.com), and
 	// cert-manager fires their Present()/CleanUp() concurrently — without this lock,
-	// two overlapping get-modify-set cycles can clobber each other's TXT value.
+	// two overlapping cycles can race the dedupe check or clobber each other's TXT value.
 	mu sync.Mutex
 }
 
@@ -103,6 +103,14 @@ func (s *libdnsSolver) Initialize(kubeClientConfig *rest.Config, stopCh <-chan s
 
 // Present creates the DNS TXT record for the ACME challenge
 // It handles multiple TXT values for the same name (needed for wildcard + base domain certs)
+//
+// Present deliberately uses AppendRecords (after a GetRecords dedupe check) and
+// never SetRecords: libdns defines SetRecords as replacing one RRset, but some
+// providers (notably eurodns, whose SetRecords PUTs the supplied records as the
+// complete zone) implement it as a whole-zone replace. Handing such a provider
+// only the _acme-challenge TXT RRset therefore either fails zone validation or
+// would wipe every other record in the zone. AppendRecords is non-destructive
+// by contract in every libdns provider.
 func (s *libdnsSolver) Present(ch *v1alpha1.ChallengeRequest) error {
 	klog.Infof("Present called: fqdn=%s zone=%s key=%s", ch.ResolvedFQDN, ch.ResolvedZone, ch.Key)
 
@@ -111,6 +119,7 @@ func (s *libdnsSolver) Present(ch *v1alpha1.ChallengeRequest) error {
 
 	provider, zone, ttl, err := s.getProvider(ch)
 	if err != nil {
+		klog.Errorf("Present failed to load provider for %s in zone %s: %v", ch.ResolvedFQDN, ch.ResolvedZone, err)
 		return fmt.Errorf("failed to get provider: %w", err)
 	}
 
@@ -120,63 +129,48 @@ func (s *libdnsSolver) Present(ch *v1alpha1.ChallengeRequest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Get existing records to merge with new value
+	newRecord := libdns.TXT{
+		Name: recordName,
+		TTL:  ttl,
+		Text: ch.Key,
+	}
+
+	// Get existing records so we can skip appending a duplicate value
+	// (cert-manager retries Present, and Append must stay idempotent).
 	existingRecords, err := provider.GetRecords(ctx, zone)
 	if err != nil {
 		klog.Warningf("Failed to get existing records (falling back to append): %v", err)
-		records := []libdns.Record{
-			libdns.TXT{
-				Name: recordName,
-				TTL:  ttl,
-				Text: ch.Key,
-			},
-		}
-		appendedRecords, appendErr := provider.AppendRecords(ctx, zone, records)
+		appendedRecords, appendErr := provider.AppendRecords(ctx, zone, []libdns.Record{newRecord})
 		if appendErr != nil {
+			klog.Errorf("Failed to append TXT record for %s in zone %s: %v", recordName, zone, appendErr)
 			return fmt.Errorf("failed to append TXT record after get failure: %w", appendErr)
 		}
 		klog.Infof("Successfully appended %d TXT record(s) for %s in zone %s", len(appendedRecords), recordName, zone)
 		return nil
 	}
 
-	// Collect existing TXT values for this record name
-	var existingValues []string
+	// Check whether our value already exists at this name.
+	existingCount := 0
 	for _, rec := range existingRecords {
 		rr := rec.RR()
 		if rr.Type == "TXT" && rr.Name == recordName {
-			existingValues = append(existingValues, rr.Data)
+			if rr.Data == ch.Key {
+				klog.Infof("TXT record with value already exists for %s in zone %s", recordName, zone)
+				return nil
+			}
+			existingCount++
 		}
 	}
 
-	// Check if our value already exists
-	for _, val := range existingValues {
-		if val == ch.Key {
-			klog.Infof("TXT record with value already exists for %s in zone %s", recordName, zone)
-			return nil
-		}
-	}
+	klog.V(2).Infof("Appending TXT record for %s: %d existing TXT value(s) + 1 new", recordName, existingCount)
 
-	// Add our new value
-	allValues := append(existingValues, ch.Key)
-	klog.V(2).Infof("Setting TXT records for %s: %d existing + 1 new = %d total", recordName, len(existingValues), len(allValues))
-
-	// Build records to set using libdns.TXT
-	var records []libdns.Record
-	for _, val := range allValues {
-		records = append(records, libdns.TXT{
-			Name: recordName,
-			TTL:  ttl,
-			Text: val,
-		})
-	}
-
-	// Use SetRecords to set all TXT values at once
-	set, err := provider.SetRecords(ctx, zone, records)
+	appended, err := provider.AppendRecords(ctx, zone, []libdns.Record{newRecord})
 	if err != nil {
-		return fmt.Errorf("failed to set TXT records: %w", err)
+		klog.Errorf("Failed to append TXT record for %s in zone %s: %v", recordName, zone, err)
+		return fmt.Errorf("failed to append TXT record: %w", err)
 	}
 
-	klog.Infof("Successfully set %d TXT record(s) for %s in zone %s", len(set), recordName, zone)
+	klog.Infof("Successfully appended %d TXT record(s) for %s in zone %s (%d existing TXT value(s) preserved)", len(appended), recordName, zone, existingCount)
 	return nil
 }
 
@@ -188,8 +182,9 @@ func (s *libdnsSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	provider, zone, ttl, err := s.getProvider(ch)
+	provider, zone, _, err := s.getProvider(ch)
 	if err != nil {
+		klog.Errorf("CleanUp failed to load provider for %s in zone %s: %v", ch.ResolvedFQDN, ch.ResolvedZone, err)
 		return fmt.Errorf("failed to get provider: %w", err)
 	}
 
@@ -199,40 +194,40 @@ func (s *libdnsSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
+	// Delete only our specific value rather than re-setting the surviving
+	// values: see Present for why SetRecords must not be handed a single
+	// RRset (providers such as eurodns treat it as a whole-zone replace).
+	// TTL is left at zero (wildcard) unless GetRecords reports the TTL the
+	// record was actually created with, since DeleteRecords matches exactly.
+	target := libdns.TXT{
+		Name: recordName,
+		Text: ch.Key,
+	}
+
 	// Get existing records to remove only the specific value
 	existingRecords, err := provider.GetRecords(ctx, zone)
 	if err != nil {
 		klog.Warningf("Failed to get existing records (will try delete): %v", err)
-		// Fall back to direct delete
-		records := []libdns.Record{
-			libdns.TXT{
-				Name: recordName,
-				Text: ch.Key,
-			},
-		}
-		deleted, err := provider.DeleteRecords(ctx, zone, records)
+		deleted, err := provider.DeleteRecords(ctx, zone, []libdns.Record{target})
 		if err != nil {
+			klog.Errorf("Failed to delete TXT record for %s in zone %s: %v", recordName, zone, err)
 			return fmt.Errorf("failed to delete TXT record: %w", err)
 		}
 		klog.Infof("Successfully deleted %d TXT record(s) for %s in zone %s", len(deleted), recordName, zone)
 		return nil
 	}
 
-	// Collect TXT values for this record name, excluding the one we want to remove
-	var remainingRecords []libdns.Record
 	found := false
+	remainingCount := 0
 	for _, rec := range existingRecords {
 		rr := rec.RR()
 		if rr.Type == "TXT" && rr.Name == recordName {
 			if rr.Data == ch.Key {
 				found = true
-				continue // Skip this one
+				target.TTL = rr.TTL
+				continue
 			}
-			remainingRecords = append(remainingRecords, libdns.TXT{
-				Name: recordName,
-				TTL:  ttl,
-				Text: rr.Data,
-			})
+			remainingCount++
 		}
 	}
 
@@ -241,28 +236,12 @@ func (s *libdnsSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
 		return nil
 	}
 
-	if len(remainingRecords) == 0 {
-		// No remaining records, delete entirely
-		records := []libdns.Record{
-			libdns.TXT{
-				Name: recordName,
-				Text: ch.Key,
-			},
-		}
-		deleted, err := provider.DeleteRecords(ctx, zone, records)
-		if err != nil {
-			return fmt.Errorf("failed to delete TXT record: %w", err)
-		}
-		klog.Infof("Successfully deleted %d TXT record(s) for %s in zone %s", len(deleted), recordName, zone)
-	} else {
-		// Set remaining records (this removes the one we want to delete)
-		klog.V(2).Infof("Setting %d remaining TXT records for %s", len(remainingRecords), recordName)
-		set, err := provider.SetRecords(ctx, zone, remainingRecords)
-		if err != nil {
-			return fmt.Errorf("failed to set remaining TXT records: %w", err)
-		}
-		klog.Infof("Successfully updated TXT records for %s in zone %s (%d remaining)", recordName, zone, len(set))
+	deleted, err := provider.DeleteRecords(ctx, zone, []libdns.Record{target})
+	if err != nil {
+		klog.Errorf("Failed to delete TXT record for %s in zone %s: %v", recordName, zone, err)
+		return fmt.Errorf("failed to delete TXT record: %w", err)
 	}
+	klog.Infof("Successfully deleted %d TXT record(s) for %s in zone %s (%d TXT value(s) remaining)", len(deleted), recordName, zone, remainingCount)
 
 	return nil
 }
